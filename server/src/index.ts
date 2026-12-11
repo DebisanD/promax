@@ -1,0 +1,192 @@
+import 'dotenv/config'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import express from 'express'
+import type { RequestHandler } from 'express'
+import session from 'express-session'
+import connectPgSimple from 'connect-pg-simple'
+import helmet from 'helmet'
+import { rateLimit } from 'express-rate-limit'
+import { Pool } from 'pg'
+import { z } from 'zod'
+
+const port = Number(process.env.PORT ?? 4000)
+const databaseUrl = process.env.DATABASE_URL
+
+if (!databaseUrl) {
+  throw new Error('DATABASE_URL must be set')
+}
+
+const pool = new Pool({ connectionString: databaseUrl })
+const app = express()
+const PgSessionStore = connectPgSimple(session)
+const isProduction = process.env.NODE_ENV === 'production'
+const sessionSecret = process.env.SESSION_SECRET ?? randomBytes(32).toString('hex')
+const secureCookie = process.env.COOKIE_SECURE === 'true'
+
+declare module 'express-session' {
+  interface SessionData {
+    isAdmin?: boolean
+  }
+}
+
+app.disable('x-powered-by')
+if (isProduction) app.set('trust proxy', 1)
+app.use(helmet())
+app.use(express.json({ limit: '10kb' }))
+app.use(session({
+  name: 'portfolio_session',
+  store: new PgSessionStore({ pool, tableName: 'user_sessions', createTableIfMissing: true }),
+  secret: sessionSecret,
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: secureCookie,
+    maxAge: 8 * 60 * 60 * 1000,
+  },
+}))
+
+const adminLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many login attempts. Please try again later.' },
+})
+
+const requireAdmin: RequestHandler = (request, response, next) => {
+  if (!request.session.isAdmin) {
+    response.status(401).json({ error: 'Authentication required.' })
+    return
+  }
+  next()
+}
+
+function credentialsMatch(provided: string, expected: string) {
+  const providedHash = createHash('sha256').update(provided).digest()
+  const expectedHash = createHash('sha256').update(expected).digest()
+  return timingSafeEqual(providedHash, expectedHash)
+}
+
+app.get('/api/health', async (_request, response) => {
+  try {
+    await pool.query('SELECT 1')
+    response.json({ status: 'ok' })
+  } catch {
+    response.status(503).json({ status: 'unavailable' })
+  }
+})
+
+app.post(
+  '/api/contact',
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many messages. Please try again later.' },
+  }),
+  async (request, response) => {
+    const schema = z.object({
+      name: z.string().trim().min(2).max(100),
+      email: z.email().max(254),
+      message: z.string().trim().min(10).max(5000),
+    })
+    const result = schema.safeParse(request.body)
+
+    if (!result.success) {
+      response.status(400).json({ error: 'Please provide a valid name, email, and message.' })
+      return
+    }
+
+    try {
+      await pool.query(
+        'INSERT INTO contact_messages (name, email, message) VALUES ($1, $2, $3)',
+        [result.data.name, result.data.email, result.data.message],
+      )
+      response.status(201).json({ message: 'Message received.' })
+    } catch (error) {
+      console.error('Contact message could not be saved:', error)
+      response.status(500).json({ error: 'Message could not be saved. Please try again later.' })
+    }
+  },
+)
+
+app.get('/api/admin/session', (request, response) => {
+  response.setHeader('Cache-Control', 'no-store')
+  response.json({ authenticated: Boolean(request.session.isAdmin) })
+})
+
+app.get('/api/admin/login', (_request, response) => {
+  response.redirect('/admin')
+})
+
+app.post('/api/admin/login', adminLoginLimiter, (request, response, next) => {
+  const credentials = z.object({
+    username: z.string().min(1).max(100),
+    password: z.string().min(1).max(200),
+  }).safeParse(request.body)
+  const expectedUsername = process.env.ADMIN_USERNAME
+  const expectedPassword = process.env.ADMIN_PASSWORD
+
+  if (!expectedUsername || !expectedPassword) {
+    response.status(503).json({ error: 'Admin login is not configured on the server.' })
+    return
+  }
+
+  if (!credentials.success
+    || !credentialsMatch(credentials.data.username, expectedUsername)
+    || !credentialsMatch(credentials.data.password, expectedPassword)) {
+    response.status(401).json({ error: 'Incorrect username or password.' })
+    return
+  }
+
+  request.session.regenerate((error) => {
+    if (error) {
+      next(error)
+      return
+    }
+    request.session.isAdmin = true
+    request.session.save((saveError) => {
+      if (saveError) {
+        next(saveError)
+        return
+      }
+      response.json({ authenticated: true })
+    })
+  })
+})
+
+app.post('/api/admin/logout', requireAdmin, (request, response, next) => {
+  request.session.destroy((error) => {
+    if (error) {
+      next(error)
+      return
+    }
+    response.clearCookie('portfolio_session', {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: secureCookie,
+      path: '/',
+    })
+    response.status(204).end()
+  })
+})
+
+app.get('/api/admin/messages', requireAdmin, async (_request, response) => {
+  try {
+    const result = await pool.query(
+      'SELECT id, name, email, message, created_at FROM contact_messages ORDER BY created_at DESC LIMIT 200',
+    )
+    response.setHeader('Cache-Control', 'no-store')
+    response.json({ messages: result.rows })
+  } catch (error) {
+    console.error('Contact messages could not be loaded:', error)
+    response.status(500).json({ error: 'Messages could not be loaded.' })
+  }
+})
+
+app.listen(port, '0.0.0.0', () => {
+  console.log(`Portfolio API listening on port ${port}`)
+})
