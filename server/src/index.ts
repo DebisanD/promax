@@ -14,21 +14,22 @@ import { z } from 'zod'
 const port = Number(process.env.PORT ?? 4000)
 const databaseUrl = process.env.DATABASE_URL
 
-if (!databaseUrl) {
-  throw new Error('DATABASE_URL must be set')
-}
+const useSsl = Boolean(databaseUrl) && (
+  process.env.DATABASE_SSL === 'true'
+  || /sslmode=require|neon\.tech|supabase\.co|render\.com|aivencloud\.com/i.test(databaseUrl ?? '')
+)
 
-const useSsl = process.env.DATABASE_SSL === 'true'
-  || /sslmode=require|neon\.tech|supabase\.co|render\.com|aivencloud\.com/i.test(databaseUrl)
-
-const pool = new Pool({
-  connectionString: databaseUrl,
-  ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
-})
+const pool = databaseUrl
+  ? new Pool({
+      connectionString: databaseUrl,
+      ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+    })
+  : null
 
 let schemaReady: Promise<void> | null = null
 
 function ensureSchema() {
+  if (!pool) return Promise.resolve()
   if (!schemaReady) {
     schemaReady = pool.query(`
       CREATE TABLE IF NOT EXISTS contact_messages (
@@ -76,7 +77,7 @@ app.use(helmet({
 app.use(express.json({ limit: '10kb' }))
 app.use(session({
   name: 'portfolio_session',
-  store: new PgSessionStore({ pool, tableName: 'user_sessions', createTableIfMissing: true }),
+  ...(pool ? { store: new PgSessionStore({ pool, tableName: 'user_sessions', createTableIfMissing: true }) } : {}),
   secret: sessionSecret,
   resave: false,
   saveUninitialized: false,
@@ -111,9 +112,13 @@ function credentialsMatch(provided: string, expected: string) {
 }
 
 app.get('/api/health', async (_request, response) => {
+  if (!pool) {
+    response.json({ status: 'ok', database: 'unconfigured' })
+    return
+  }
   try {
     await pool.query('SELECT 1')
-    response.json({ status: 'ok' })
+    response.json({ status: 'ok', database: 'connected' })
   } catch {
     response.status(503).json({ status: 'unavailable' })
   }
@@ -138,6 +143,11 @@ app.post(
 
     if (!result.success) {
       response.status(400).json({ error: 'Please provide a valid name, email, and message.' })
+      return
+    }
+
+    if (!pool) {
+      response.status(503).json({ error: 'Database is not configured on the server yet.' })
       return
     }
 
@@ -217,6 +227,10 @@ app.post('/api/admin/logout', requireAdmin, (request, response, next) => {
 })
 
 app.get('/api/admin/messages', requireAdmin, async (_request, response) => {
+  if (!pool) {
+    response.status(503).json({ error: 'Database is not configured on the server yet.' })
+    return
+  }
   try {
     await ensureSchema()
     const result = await pool.query(
@@ -238,9 +252,13 @@ if (existsSync(path.join(distDir, 'index.html'))) {
   })
 }
 
-void ensureSchema().catch((error) => {
-  console.error('Database schema initialization deferred:', error)
-})
+if (pool) {
+  void ensureSchema().catch((error) => {
+    console.error('Database schema initialization deferred:', error)
+  })
+} else {
+  console.warn('DATABASE_URL is not set; serving frontend without PostgreSQL persistence.')
+}
 
 app.listen(port, '0.0.0.0', () => {
   console.log(`Portfolio API listening on port ${port}`)
