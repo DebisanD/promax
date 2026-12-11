@@ -36,7 +36,7 @@ This project runs as a single full-stack Node service (serving the built React `
 
 1. **Create a free PostgreSQL database** on [Neon](https://neon.tech) (no expiration on the free tier) and copy its connection string (`DATABASE_URL`).
 2. **Deploy on [Render](https://render.com)** (New **Web Service** or **Blueprint** using `render.yaml`) connected to `https://github.com/DebisanD/promax`:
-   - **Build Command:** `npm install && npm run build`
+   - **Build Command:** `npm install --include=dev && npm run build`
    - **Start Command:** `npm run start:api`
    - **Environment Variables:**
      - `NODE_ENV=production`
