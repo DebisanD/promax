@@ -1,5 +1,7 @@
 import 'dotenv/config'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
 import express from 'express'
 import type { RequestHandler } from 'express'
 import session from 'express-session'
@@ -16,7 +18,35 @@ if (!databaseUrl) {
   throw new Error('DATABASE_URL must be set')
 }
 
-const pool = new Pool({ connectionString: databaseUrl })
+const useSsl = process.env.DATABASE_SSL === 'true'
+  || /sslmode=require|neon\.tech|supabase\.co|render\.com|aivencloud\.com/i.test(databaseUrl)
+
+const pool = new Pool({
+  connectionString: databaseUrl,
+  ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+})
+
+let schemaReady: Promise<void> | null = null
+
+function ensureSchema() {
+  if (!schemaReady) {
+    schemaReady = pool.query(`
+      CREATE TABLE IF NOT EXISTS contact_messages (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        email VARCHAR(254) NOT NULL,
+        message TEXT NOT NULL CHECK (char_length(message) BETWEEN 10 AND 5000),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS contact_messages_created_at_idx
+        ON contact_messages (created_at DESC);
+    `).then(() => undefined).catch((error) => {
+      schemaReady = null
+      throw error
+    })
+  }
+  return schemaReady
+}
 const app = express()
 const PgSessionStore = connectPgSimple(session)
 const isProduction = process.env.NODE_ENV === 'production'
@@ -31,7 +61,18 @@ declare module 'express-session' {
 
 app.disable('x-powered-by')
 if (isProduction) app.set('trust proxy', 1)
-app.use(helmet())
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+      imgSrc: ["'self'", 'data:', 'https:'],
+      scriptSrc: ["'self'"],
+      connectSrc: ["'self'"],
+    },
+  },
+}))
 app.use(express.json({ limit: '10kb' }))
 app.use(session({
   name: 'portfolio_session',
@@ -101,6 +142,7 @@ app.post(
     }
 
     try {
+      await ensureSchema()
       await pool.query(
         'INSERT INTO contact_messages (name, email, message) VALUES ($1, $2, $3)',
         [result.data.name, result.data.email, result.data.message],
@@ -176,6 +218,7 @@ app.post('/api/admin/logout', requireAdmin, (request, response, next) => {
 
 app.get('/api/admin/messages', requireAdmin, async (_request, response) => {
   try {
+    await ensureSchema()
     const result = await pool.query(
       'SELECT id, name, email, message, created_at FROM contact_messages ORDER BY created_at DESC LIMIT 200',
     )
@@ -185,6 +228,18 @@ app.get('/api/admin/messages', requireAdmin, async (_request, response) => {
     console.error('Contact messages could not be loaded:', error)
     response.status(500).json({ error: 'Messages could not be loaded.' })
   }
+})
+
+const distDir = path.resolve(process.cwd(), 'dist')
+if (existsSync(path.join(distDir, 'index.html'))) {
+  app.use(express.static(distDir))
+  app.get(/^(?!\/api\/).*/, (_request, response) => {
+    response.sendFile(path.join(distDir, 'index.html'))
+  })
+}
+
+void ensureSchema().catch((error) => {
+  console.error('Database schema initialization deferred:', error)
 })
 
 app.listen(port, '0.0.0.0', () => {

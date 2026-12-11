@@ -30,6 +30,25 @@ npm run build
 
 The frontend output is written to `dist/`; the API output is written to `server/dist/`.
 
+## Free cloud deployment (Render + Neon PostgreSQL)
+
+This project runs as a single full-stack Node service (serving the built React `dist/` frontend, `/admin` portal, and `/api/*` endpoints) backed by a free PostgreSQL database:
+
+1. **Create a free PostgreSQL database** on [Neon](https://neon.tech) (no expiration on the free tier) and copy its connection string (`DATABASE_URL`).
+2. **Deploy on [Render](https://render.com)** (New **Web Service** or **Blueprint** using `render.yaml`) connected to `https://github.com/DebisanD/promax`:
+   - **Build Command:** `npm install && npm run build`
+   - **Start Command:** `npm run start:api`
+   - **Environment Variables:**
+     - `NODE_ENV=production`
+     - `COOKIE_SECURE=true`
+     - `DATABASE_SSL=true`
+     - `DATABASE_URL=<your-neon-connection-string>`
+     - `ADMIN_USERNAME=debisadaricha3@gmail.com`
+     - `ADMIN_PASSWORD=<your-admin-password>`
+     - `SESSION_SECRET=<random-32+-char-string>`
+
+The API automatically creates the `contact_messages` and `user_sessions` tables on startup.
+
 ## Personalize
 
 - Add real GitHub and LinkedIn profile URLs in `src/Portfolio.tsx` when available.
