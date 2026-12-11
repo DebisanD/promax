@@ -49,6 +49,19 @@ This project runs as a single full-stack Node service (serving the built React `
 
 The API automatically creates the `contact_messages` and `user_sessions` tables on startup.
 
+## Free Vercel deployment (Frontend + Serverless API)
+
+`vercel.json` and `api/index.ts` allow deploying both the Vite frontend and Express `/api/*` routes directly on Vercel:
+
+1. Connect `https://github.com/DebisanD/promax` in Vercel (or rename/add `debisa-daricha.vercel.app` under **Settings → Domains**).
+2. Add your Environment Variables in Vercel (**Settings → Environment Variables**):
+   - `DATABASE_URL` = *(your Neon PostgreSQL connection string)*
+   - `DATABASE_SSL` = `true`
+   - `ADMIN_USERNAME` = `debisadaricha3@gmail.com`
+   - `ADMIN_PASSWORD` = `<your-admin-password>`
+   - `SESSION_SECRET` = `<random-32+-char-string>`
+3. Redeploy so `/`, `/admin`, `/api/contact`, `/api/health`, and `/api/admin/*` are all live on Vercel.
+
 ## Personalize
 
 - Add real GitHub and LinkedIn profile URLs in `src/Portfolio.tsx` when available.
