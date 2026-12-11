@@ -515,7 +515,7 @@ function Portfolio() {
             <div className="intro-layout">
               <div className="intro-content">
                 <p className="eyebrow">
-                  A LITTLE ABOUT ME <span className="eyebrow-line" />
+                  WHO IS DEBISA DARICHA DABA? <span className="eyebrow-line" />
                 </p>
                 <h2>
                   Curious by nature.
