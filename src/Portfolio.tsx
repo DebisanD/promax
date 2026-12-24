@@ -212,6 +212,7 @@ function Portfolio() {
   const [scrollProgress, setScrollProgress] = useState(0)
   const [activeSection, setActiveSection] = useState('about')
   const [formState, setFormState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle')
+  const [formError, setFormError] = useState('')
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -259,6 +260,7 @@ function Portfolio() {
     event.preventDefault()
     const form = event.currentTarget
     setFormState('sending')
+    setFormError('')
 
     try {
       const response = await fetch('/api/contact', {
@@ -266,10 +268,22 @@ function Portfolio() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(Object.fromEntries(new FormData(form).entries())),
       })
-      if (!response.ok) throw new Error('Unable to send message')
+      if (!response.ok) {
+        let message = `Message could not be sent (HTTP ${response.status}).`
+        try {
+          const data = await response.json() as { error?: string }
+          if (data.error) message = data.error
+        } catch {
+          // Keep HTTP status fallback when response is not JSON.
+        }
+        setFormError(message)
+        setFormState('error')
+        return
+      }
       form.reset()
       setFormState('sent')
     } catch {
+      setFormError('Unable to reach the server. Please try again in a moment.')
       setFormState('error')
     }
   }
@@ -878,7 +892,7 @@ function Portfolio() {
               </button>
               <p className={`form-feedback form-feedback--${formState}`} aria-live="polite">
                 {formState === 'sent' && 'Thanks for reaching out. Your message is on its way.'}
-                {formState === 'error' && 'Message could not be sent. Please try again in a moment.'}
+                {formState === 'error' && (formError || 'Message could not be sent. Please try again in a moment.')}
               </p>
             </form>
           </div>
